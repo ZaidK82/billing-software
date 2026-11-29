@@ -24,8 +24,80 @@ export type ParsedPlainTextInvoice = {
 const MONEY_PATTERN =
   /(?:₹\s*|Rs\.?\s*|INR\s*)(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*(?:\/\s*-|rs\.?|rupees?\b)/gi;
 
-const QUANTITY_PATTERN =
-  /\b(\d+(?:\.\d+)?)\s*(pcs?|pieces?|units?|boxes?|bottles?|bags?|sets?)\b/i;
+const UNIT_TOKEN_PATTERN =
+  "(?:pccs?|pcs?|pieces?|units?|sets?|boxes?|bottles?|bags?|dozens?|kgs?|kilograms?|gms?|grams?|grammes?|ml|millilitres?|milliliters?|lts?|ltrs?|litres?|liters?|meters?|metres?|cms?|centimeters?|centimetres?|packs?)";
+
+const QUANTITY_PATTERN = new RegExp(
+  `\\b(\\d+(?:\\.\\d+)?)\\s*(${UNIT_TOKEN_PATTERN})\\b`,
+  "i",
+);
+
+function normalizeParserUnit(value: string): string {
+  const normalized = value.trim().toLowerCase();
+
+  const aliases: Record<string, string> = {
+    pc: "PCS",
+    pcs: "PCS",
+    pcc: "PCS",
+    pccs: "PCS",
+    piece: "PCS",
+    pieces: "PCS",
+    unit: "PCS",
+    units: "PCS",
+
+    set: "SET",
+    sets: "SET",
+    box: "BOX",
+    boxes: "BOX",
+    dozen: "DOZEN",
+    dozens: "DOZEN",
+
+    kg: "KG",
+    kgs: "KG",
+    kilogram: "KG",
+    kilograms: "KG",
+
+    g: "G",
+    gm: "G",
+    gms: "G",
+    gram: "G",
+    grams: "G",
+    gramme: "G",
+    grammes: "G",
+
+    l: "LTR",
+    lt: "LTR",
+    ltr: "LTR",
+    ltrs: "LTR",
+    litre: "LTR",
+    litres: "LTR",
+    liter: "LTR",
+    liters: "LTR",
+
+    ml: "ML",
+    millilitre: "ML",
+    millilitres: "ML",
+    milliliter: "ML",
+    milliliters: "ML",
+
+    m: "MTR",
+    meter: "MTR",
+    meters: "MTR",
+    metre: "MTR",
+    metres: "MTR",
+
+    cm: "CM",
+    centimeter: "CM",
+    centimeters: "CM",
+    centimetre: "CM",
+    centimetres: "CM",
+
+    pack: "PACK",
+    packs: "PACK",
+  };
+
+  return aliases[normalized] ?? value.trim().toUpperCase();
+}
 
 const KNOWN_STATES = new Set([
   "andhra pradesh",
@@ -214,6 +286,14 @@ function parseCommaSeparatedInvoice(
     return null;
   }
 
+  const hasStructuredFormat =
+    lines.some((line) => /^CUSTOMER\s*:/i.test(line)) &&
+    lines.some((line) => /^Product\s*:/i.test(line));
+
+  if (hasStructuredFormat) {
+    return null;
+  }
+
   const warnings: string[] = [];
 
   let customer_name = "";
@@ -254,7 +334,10 @@ function parseCommaSeparatedInvoice(
     value: string,
   ): { quantity: number; unit_name: string } | null {
     const match = value.trim().match(
-      /^(\d+(?:\.\d+)?)\s*(pc|pcs|piece|pieces|unit|units|box|boxes|bottle|bottles|bag|bags|set|sets|kg|gm|g|ml|l|litre|litres|liter|liters|pack|packs)$/i,
+      new RegExp(
+        `^(\\d+(?:\\.\\d+)?)\\s*(${UNIT_TOKEN_PATTERN})$`,
+        "i",
+      ),
     );
 
     if (!match) {
@@ -267,38 +350,9 @@ function parseCommaSeparatedInvoice(
       return null;
     }
 
-    const rawUnit = match[2].toLowerCase();
-
-    const unitAliases: Record<string, string> = {
-      pcs: "pc",
-      piece: "pc",
-      pieces: "pc",
-      unit: "pc",
-      units: "pc",
-      box: "box",
-      boxes: "box",
-      bottle: "bottle",
-      bottles: "bottle",
-      bag: "bag",
-      bags: "bag",
-      set: "set",
-      sets: "set",
-      kg: "kg",
-      gm: "gm",
-      g: "gm",
-      ml: "ml",
-      l: "litre",
-      litre: "litre",
-      litres: "litre",
-      liter: "litre",
-      liters: "litre",
-      pack: "pack",
-      packs: "pack",
-    };
-
     return {
       quantity,
-      unit_name: unitAliases[rawUnit],
+      unit_name: normalizeParserUnit(match[2]),
     };
   }
 
@@ -805,7 +859,9 @@ function parseStructuredPlainTextInvoice(
           );
         }
       } else if (key === "unit") {
-        pending.unit_name = value || null;
+        pending.unit_name = value
+          ? normalizeParserUnit(value)
+          : null;
       } else if (
         key === "rate" ||
         key === "price" ||
@@ -870,7 +926,11 @@ function isPricingLine(line: string): boolean {
 
 function extractQuantity(
   line: string,
-): { quantity: number; itemName: string } | null {
+): {
+  quantity: number;
+  itemName: string;
+  unit_name: string;
+} | null {
   const match = line.match(QUANTITY_PATTERN);
 
   if (!match) {
@@ -886,6 +946,7 @@ function extractQuantity(
   return {
     quantity,
     itemName: line.replace(match[0], "").trim(),
+    unit_name: normalizeParserUnit(match[2]),
   };
 }
 
@@ -1075,6 +1136,7 @@ function parsePricingLine(
   headerQuantity: number | null,
   itemName: string,
   warnings: string[],
+  headerUnitName: string | null = null,
 ): ParsedInvoiceItem | null {
   const amounts = findAmounts(line);
 
@@ -1154,7 +1216,7 @@ function parsePricingLine(
     quantity,
     unit_price: roundCurrency(unitPrice),
     stated_total: statedTotal,
-    unit_name: null,
+    unit_name: headerUnitName,
   };
 }
 
@@ -1184,6 +1246,7 @@ export function parsePlainTextInvoice(
 
   let pendingName = "";
   let pendingQuantity: number | null = null;
+  let pendingUnitName: string | null = null;
 
   function finishPending() {
     if (!pendingName) return;
@@ -1194,6 +1257,7 @@ export function parsePlainTextInvoice(
 
     pendingName = "";
     pendingQuantity = null;
+    pendingUnitName = null;
   }
 
 
@@ -1202,7 +1266,10 @@ export function parsePlainTextInvoice(
     // e.g. "ahmed al magribi Rawdha" followed by "25gm - 200/-".
     // Handle this BEFORE the generic price-line and product-line branches.
     const sizePriceMatch = line.match(
-      /^\s*(\d+(?:\.\d+)?\s*(?:gm|g|kg|ml|l|liters?|litres?))\s*[-:]\s*(.+)$/i,
+      new RegExp(
+        `^\\s*(\\d+(?:\\.\\d+)?\\s*${UNIT_TOKEN_PATTERN})\\s*[-:]\\s*(.+)$`,
+        "i",
+      ),
     );
 
     if (
@@ -1222,12 +1289,16 @@ export function parsePlainTextInvoice(
         pendingQuantity,
         itemName,
         warnings,
+        normalizeParserUnit(
+          sizePriceMatch[1].match(UNIT_TOKEN_PATTERN)?.[0] ?? "",
+        ),
       );
 
       if (item) items.push(item);
 
       pendingName = "";
       pendingQuantity = null;
+      pendingUnitName = null;
       continue;
     }
 
@@ -1245,12 +1316,14 @@ export function parsePlainTextInvoice(
         pendingQuantity,
         pendingName,
         warnings,
+        pendingUnitName,
       );
 
       if (item) items.push(item);
 
       pendingName = "";
       pendingQuantity = null;
+      pendingUnitName = null;
       continue;
     }
 
@@ -1280,6 +1353,7 @@ export function parsePlainTextInvoice(
           quantityInfo?.quantity ?? null,
           itemName,
           warnings,
+          quantityInfo?.unit_name ?? null,
         );
 
         if (item) items.push(item);
@@ -1294,14 +1368,10 @@ export function parsePlainTextInvoice(
       .replace(/^\s*\d+\s*[.)]\s*/, "")
       .trim();
 
-    if (
-      pendingName &&
-      /^\d+(?:\.\d+)?\s*(?:gm|g|kg|ml|l|liters?|litres?)$/i.test(
-        cleanedName,
-      )
-    ) {
+    if (pendingName && quantityInfo && !quantityInfo.itemName) {
       pendingName = `${pendingName} ${cleanedName}`.trim();
       pendingQuantity = quantityInfo?.quantity ?? pendingQuantity;
+      pendingUnitName = quantityInfo?.unit_name ?? pendingUnitName;
       continue;
     }
 
@@ -1310,6 +1380,7 @@ export function parsePlainTextInvoice(
 
     pendingName = cleanedName;
     pendingQuantity = quantityInfo?.quantity ?? null;
+    pendingUnitName = quantityInfo?.unit_name ?? null;
   }
 
   // Report a final product that never received a price.

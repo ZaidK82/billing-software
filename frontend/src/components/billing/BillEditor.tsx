@@ -271,6 +271,7 @@ function BillEditor({
   const [products, setProducts] = useState<Product[]>([]);
   const [isLoadingProducts, setIsLoadingProducts] = useState(true);
   const [productLoadError, setProductLoadError] = useState<string | null>(null);
+  const [productSearch, setProductSearch] = useState("");
 
   const [items, setItems] = useState<BillItem[]>(() =>
     initialBill
@@ -290,6 +291,18 @@ function BillEditor({
 
   const [draftItem, setDraftItem] =
     useState<BillItem>(createItem());
+
+  const filteredProducts = useMemo(() => {
+    const query = productSearch.trim().toLowerCase();
+
+    if (!query) {
+      return products;
+    }
+
+    return products.filter((product) =>
+      product.name.toLowerCase().includes(query),
+    );
+  }, [products, productSearch]);
 
   const [priceEntryMode, setPriceEntryMode] =
     useState<"rate" | "total">("rate");
@@ -721,6 +734,8 @@ function handleProductSelection(productId: string) {
       unit_name: unitName,
     };
   });
+
+  setProductSearch("");
 }
 
 function handleSellingUnitChange(unitName: string) {
@@ -1767,28 +1782,52 @@ function removeItem(itemId: string) {
                       Select from product catalogue (optional)
                     </label>
 
+                    <input
+                      id="draft-product-search"
+                      type="search"
+                      value={productSearch}
+                      onChange={(event) => setProductSearch(event.target.value)}
+                      placeholder="Search inventory by product name..."
+                      disabled={saving || isLoadingProducts}
+                      className="form-control mb-2"
+                    />
+
                     <select
                       id="draft-product-selection"
                       value=""
                       onChange={(event) =>
                         handleProductSelection(event.target.value)
                       }
-                      disabled={saving || isLoadingProducts}
+                      disabled={
+                        saving ||
+                        isLoadingProducts ||
+                        filteredProducts.length === 0
+                      }
                       className="form-control"
                     >
                       <option value="">
                         {isLoadingProducts
                           ? "Loading products..."
-                          : "Choose a product to fill item details"}
+                          : productSearch.trim()
+                            ? "Select a matching product"
+                            : "Choose a product to fill item details"}
                       </option>
 
-                      {products.map((product) => (
+                      {filteredProducts.map((product) => (
                         <option key={product.id} value={product.id}>
                           {product.name} — ₹
                           {Number(product.default_unit_price).toFixed(2)}
                         </option>
                       ))}
                     </select>
+
+                    {productSearch.trim() &&
+                      !isLoadingProducts &&
+                      filteredProducts.length === 0 && (
+                        <p className="mt-1 text-xs text-slate-500" role="status">
+                          No matching products found. You can still enter the item manually.
+                        </p>
+                      )}
 
                     {productLoadError && (
                       <p className="mt-1 text-xs text-amber-700" role="status">
