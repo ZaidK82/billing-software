@@ -1062,6 +1062,18 @@ function BillPreview({
                     )}
                   </tr>
                 ))}
+                {bill.items.length >= 1 && bill.items.length <= 3 && (
+                  <tr aria-hidden="true" className="border-t border-slate-100">
+                    {invoiceColumns.map((column) => (
+                      <td
+                        key={`blank-${column.key}`}
+                        className="px-3 py-3 text-slate-300"
+                      >
+                        &nbsp;
+                      </td>
+                    ))}
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -1102,7 +1114,7 @@ function BillPreview({
 
             {/* Amount in words */}
             <div className="mt-6 border-t border-slate-200 pt-4">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_minmax(0,1fr)] sm:gap-4">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[20%_minmax(0,1fr)] sm:gap-4">
                 <p className="text-xs font-bold uppercase tracking-wide text-slate-700">
                   Amount in Words
                 </p>

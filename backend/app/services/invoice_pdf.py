@@ -1178,6 +1178,14 @@ def build_invoice_pdf(
 
         item_rows.append(row)
 
+    if 1 <= len(bill_items) <= 3:
+        item_rows.append(
+            [
+                _paragraph("", item_style)
+                for _ in invoice_columns
+            ]
+        )
+
     # -----------------------------------------------------------------------
     # Dynamic column widths
     # -----------------------------------------------------------------------
@@ -1439,8 +1447,8 @@ def build_invoice_pdf(
             ]
         ],
         colWidths=[
-            content_width * 0.17,
-            content_width * 0.83,
+            content_width * 0.20,
+            content_width * 0.80,
         ],
         hAlign="LEFT",
     )
