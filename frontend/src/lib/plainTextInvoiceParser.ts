@@ -1,5 +1,6 @@
 
 export type ParsedInvoiceItem = {
+  sr_no: number | null;
   item_name: string;
   quantity: number;
   unit_price: number;
@@ -14,6 +15,7 @@ export type ParsedPlainTextInvoice = {
   customer_address: string;
   items: ParsedInvoiceItem[];
   delivery_charge: number | null;
+  discount_amount: number | null;
   stated_invoice_total: number | null;
   warnings: string[];
 };
@@ -135,6 +137,34 @@ const TOTAL_FIELD_ALIASES = [
   "net amount",
 ];
 
+const DISCOUNT_FIELD_ALIASES = [
+  "discount",
+  "discount amount",
+  "less",
+  "less discount",
+  "deduction",
+];
+
+function isDiscountField(label: string): boolean {
+  return DISCOUNT_FIELD_ALIASES.includes(
+    normalizeFieldLabel(label),
+  );
+}
+
+function parseSerialNumber(value: string): number | null {
+  const normalized = value.trim();
+
+  if (!/^\d+$/.test(normalized)) {
+    return null;
+  }
+
+  const number = Number(normalized);
+
+  return Number.isSafeInteger(number) && number > 0
+    ? number
+    : null;
+}
+
 function getCustomerFieldKey(label: string): string | null {
   const normalized = normalizeFieldLabel(label);
 
@@ -195,6 +225,7 @@ function parseCommaSeparatedInvoice(
 
   let delivery_charge = 0;
   let hasShippingField = false;
+  let discount_amount: number | null = null;
   let stated_invoice_total: number | null = null;
 
   let section: "none" | "customer" | "items" = "none";
@@ -318,6 +349,20 @@ function parseCommaSeparatedInvoice(
         continue;
       }
 
+      if (isDiscountField(label)) {
+        section = "none";
+
+        const amount = parseMoney(value);
+
+        if (amount === null) {
+          warnings.push(`Invalid discount amount: "${value}".`);
+        } else {
+          discount_amount = amount;
+        }
+
+        continue;
+      }
+
       if (isTotalField(label)) {
         section = "none";
 
@@ -377,14 +422,70 @@ function parseCommaSeparatedInvoice(
     if (section === "items") {
       const fields = line.split(",").map((field) => field.trim());
 
-      if (fields.length !== 4) {
+      if (![3, 4, 5].includes(fields.length)) {
         warnings.push(
-          `Invalid product row "${line}". Expected: Item name, Quantity with unit, Rate, Line total.`,
+          `Invalid product row "${line}". Expected: Item name, Quantity with unit, Total; or Item name, Quantity with unit, Rate, Line total, with an optional Sr. No.`,
         );
         continue;
       }
 
-      const [item_name, quantityText, rateText, totalText] = fields;
+      let sr_no: number | null = null;
+      let hasRate = fields.length === 4 || fields.length === 5;
+      let parsedItemName: string;
+      let quantityText: string;
+      let rateText: string;
+      let totalText: string;
+
+      if (fields.length === 5) {
+        sr_no = parseSerialNumber(fields[0]);
+
+        if (sr_no === null) {
+          warnings.push(
+            `Invalid serial number "${fields[0]}" in "${line}". The item will be imported without a serial number.`,
+          );
+        }
+
+        [parsedItemName, quantityText, rateText, totalText] = fields.slice(1);
+      } else if (
+        fields.length === 4 &&
+        parseQuantityAndUnit(fields[2]) !== null
+      ) {
+        sr_no = parseSerialNumber(fields[0]);
+        if (sr_no === null) {
+          warnings.push(
+            `Invalid serial number "${fields[0]}" in "${line}". The item will be imported without a serial number.`,
+          );
+        }
+        [parsedItemName, quantityText, totalText] = [
+          fields[1],
+          fields[2],
+          fields[3],
+        ];
+        rateText = "";
+        hasRate = false;
+      } else if (fields.length === 4) {
+        [parsedItemName, quantityText, rateText, totalText] = fields;
+      } else {
+        [parsedItemName, quantityText, totalText] = fields;
+        rateText = "";
+        hasRate = false;
+      }
+
+      let item_name = parsedItemName;
+      const prefixedSerial = item_name.match(
+        /^(\d+)[.)]\s*(.+)$/,
+      );
+
+      if ((fields.length === 3 || fields.length === 4) && prefixedSerial) {
+        sr_no = parseSerialNumber(prefixedSerial[1]);
+        item_name = prefixedSerial[2].trim();
+
+        if (sr_no === null) {
+          warnings.push(
+            `Invalid serial number "${prefixedSerial[1]}". The item will be imported without a serial number.`,
+          );
+        }
+      }
 
       if (!item_name) {
         warnings.push(`Product name is missing in "${line}".`);
@@ -400,13 +501,7 @@ function parseCommaSeparatedInvoice(
         continue;
       }
 
-      const unitPrice = parseMoney(rateText);
       const statedTotal = parseMoney(totalText);
-
-      if (unitPrice === null) {
-        warnings.push(`"${item_name}": invalid rate "${rateText}".`);
-        continue;
-      }
 
       if (statedTotal === null) {
         warnings.push(
@@ -415,17 +510,41 @@ function parseCommaSeparatedInvoice(
         continue;
       }
 
+      let unitPrice: number;
+
+      if (!hasRate) {
+        unitPrice = roundCurrency(
+          statedTotal / quantityInfo.quantity,
+        );
+
+        warnings.push(
+          `"${item_name}": rate was not provided. Inferred rate ?${unitPrice.toFixed(2)} from line total ?${statedTotal.toFixed(2)}. Please verify it.`,
+        );
+      } else {
+        const parsedRate = parseMoney(rateText);
+
+        if (parsedRate === null) {
+          warnings.push(
+            `"${item_name}": invalid rate "${rateText}".`,
+          );
+          continue;
+        }
+
+        unitPrice = parsedRate;
+      }
+
       const calculatedTotal = roundCurrency(
         quantityInfo.quantity * unitPrice,
       );
 
       if (calculatedTotal !== statedTotal) {
         warnings.push(
-          `"${item_name}": quantity × rate is ₹${calculatedTotal.toFixed(2)}, but the stated line total is ₹${statedTotal.toFixed(2)}.`,
+          `"${item_name}": quantity ? rate is ?${calculatedTotal.toFixed(2)}, but the stated line total is ?${statedTotal.toFixed(2)}.`,
         );
       }
 
       items.push({
+        sr_no,
         item_name,
         quantity: quantityInfo.quantity,
         unit_price: unitPrice,
@@ -464,7 +583,7 @@ function parseCommaSeparatedInvoice(
     items.reduce(
       (sum, item) => sum + (item.stated_total ?? 0),
       0,
-    ) + delivery_charge,
+    ) + delivery_charge - (discount_amount ?? 0),
   );
 
   if (stated_invoice_total !== null) {
@@ -481,6 +600,7 @@ function parseCommaSeparatedInvoice(
     customer_address,
     items,
     delivery_charge,
+    discount_amount,
     stated_invoice_total,
     warnings,
   };
@@ -567,6 +687,7 @@ function parseStructuredPlainTextInvoice(
     }
 
     items.push({
+      sr_no: null,
       item_name: name,
       quantity: pending.quantity,
       unit_price: roundCurrency(pending.unit_price),
@@ -725,6 +846,7 @@ function parseStructuredPlainTextInvoice(
     customer_address,
     items,
     delivery_charge,
+    discount_amount: null,
     stated_invoice_total,
     warnings,
   };
@@ -1027,6 +1149,7 @@ function parsePricingLine(
   }
 
   return {
+    sr_no: null,
     item_name: itemName,
     quantity,
     unit_price: roundCurrency(unitPrice),
@@ -1205,6 +1328,7 @@ export function parsePlainTextInvoice(
     customer_phone: customer.customer_phone,
     customer_address: customer.customer_address,
     delivery_charge: customer.delivery_charge,
+    discount_amount: null,
     stated_invoice_total: customer.stated_invoice_total,
     items,
     warnings,

@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 from datetime import date, datetime
 import json
@@ -155,6 +155,33 @@ class BillItemCreate(BaseModel):
     unit_price: Decimal
     line_total: Decimal | None = None
     custom_values: dict = {}
+
+    @field_validator("custom_values")
+    @classmethod
+    def validate_serial_number(
+        cls,
+        values: dict,
+    ) -> dict:
+        values = dict(values or {})
+        serial_number = values.get("sr_no")
+        if serial_number is None or str(serial_number).strip() == "":
+            return values
+        try:
+            number = Decimal(str(serial_number))
+        except (InvalidOperation, ValueError, TypeError):
+            raise ValueError(
+                "Serial number must be a positive whole number."
+            )
+        if (
+            not number.is_finite()
+            or number <= 0
+            or number != number.to_integral_value()
+        ):
+            raise ValueError(
+                "Serial number must be a positive whole number."
+            )
+        return values
+
     position: int | None = Field(default=None, ge=0)
     highlight_style: str | None = None
 
@@ -183,6 +210,12 @@ class BillCreate(BaseModel):
         max_digits=12,
         decimal_places=2,
     )
+    discount_amount: Decimal = Field(
+        default=Decimal("0.00"),
+        ge=0,
+        max_digits=12,
+        decimal_places=2,
+    )
     invoice_columns: list[InvoiceColumn] | None = None
     appearance_settings: InvoiceAppearanceSettings = Field(
         default_factory=InvoiceAppearanceSettings
@@ -194,6 +227,13 @@ class BillCreate(BaseModel):
     def validate_shipping_charge(cls, value: Decimal) -> Decimal:
         if not value.is_finite():
             raise ValueError("Shipping charge must be finite.")
+        return value
+
+    @field_validator("discount_amount")
+    @classmethod
+    def validate_discount_amount(cls, value: Decimal) -> Decimal:
+        if not value.is_finite():
+            raise ValueError("Discount must be finite.")
         return value
 
 
@@ -228,6 +268,7 @@ class BillResponse(BaseModel):
     customer_address: str | None
     subtotal: Decimal
     shipping_charge: Decimal
+    discount_amount: Decimal
     total: Decimal
     created_at: object
     invoice_columns: list[InvoiceColumn]
@@ -1422,9 +1463,20 @@ async def create_bill(
         Decimal("0.01")
     )
 
-    total = (subtotal + shipping_charge).quantize(
+    discount_amount = bill_data.discount_amount.quantize(
         Decimal("0.01")
     )
+
+    maximum_discount = subtotal + shipping_charge
+    if discount_amount > maximum_discount:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Discount cannot exceed the invoice amount.",
+        )
+
+    total = (
+        subtotal + shipping_charge - discount_amount
+    ).quantize(Decimal("0.01"))
 
     if total > Decimal("9999999999.99"):
         raise HTTPException(
@@ -1501,6 +1553,7 @@ async def create_bill(
         ),
         subtotal=subtotal,
         shipping_charge=shipping_charge,
+        discount_amount=discount_amount,
         total=total,
         invoice_columns=[
             column.model_dump()
@@ -1967,9 +2020,20 @@ async def update_bill(
         Decimal("0.01")
     )
 
-    total = (subtotal + shipping_charge).quantize(
+    discount_amount = bill_data.discount_amount.quantize(
         Decimal("0.01")
     )
+
+    maximum_discount = subtotal + shipping_charge
+    if discount_amount > maximum_discount:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Discount cannot exceed the invoice amount.",
+        )
+
+    total = (
+        subtotal + shipping_charge - discount_amount
+    ).quantize(Decimal("0.01"))
 
     if total > Decimal("9999999999.99"):
         raise HTTPException(
@@ -2026,6 +2090,7 @@ async def update_bill(
         )
         bill.subtotal = subtotal
         bill.shipping_charge = shipping_charge
+        bill.discount_amount = discount_amount
         bill.total = total
 
         # Keep the saved invoice's column snapshot when the

@@ -71,6 +71,11 @@ const CORE_SOURCES = [
     label: "Amount",
     type: "number",
   },
+  {
+    key: "sr_no",
+    label: "Sr. No.",
+    type: "number",
+  },
 ];
 
 function createCustomKey(label: string, existingColumns: InvoiceColumn[]) {

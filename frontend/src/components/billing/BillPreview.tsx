@@ -96,7 +96,7 @@ function BillPreview({
 
   function formatMoney(value: string | number): string {
     return `₹${Number(value).toLocaleString("en-IN", {
-      minimumFractionDigits: 2,
+      minimumFractionDigits: 0,
       maximumFractionDigits: 2,
     })}`;
   }
@@ -169,6 +169,9 @@ function BillPreview({
   ): string {
     if (column.source === "core") {
       switch (column.key) {
+        case "sr_no":
+          return String(item.custom_values?.sr_no ?? "");
+
         case "item_name":
           return item.item_name;
 
@@ -200,8 +203,12 @@ function BillPreview({
     if (column.type === "number") {
       const numberValue = Number(value);
 
-      if (!Number.isNaN(numberValue)) {
-        return numberValue.toFixed(2);
+      if (Number.isFinite(numberValue)) {
+        return new Intl.NumberFormat("en-IN", {
+          minimumFractionDigits: 0,
+          maximumFractionDigits: 2,
+          useGrouping: false,
+        }).format(numberValue);
       }
     }
 
@@ -370,6 +377,7 @@ function BillPreview({
         customer_phone: bill.customer_phone,
         customer_address: bill.customer_address,
         shipping_charge: Number(bill.shipping_charge ?? 0),
+        discount_amount: Number(bill.discount_amount ?? 0),
         invoice_columns: bill.invoice_columns,
         appearance_settings: {
           ...DEFAULT_INVOICE_APPEARANCE,
@@ -1067,6 +1075,15 @@ function BillPreview({
                   {formatMoney(bill.subtotal)}
                 </span>
               </div>
+
+              {Number(bill.discount_amount ?? 0) > 0 && (
+                <div className="flex justify-between gap-6 py-2 text-sm text-slate-600">
+                  <span>Discount</span>
+                  <span className="whitespace-nowrap tabular-nums">
+                    -{formatMoney(bill.discount_amount)}
+                  </span>
+                </div>
+              )}
 
               <div className="flex justify-between gap-6 py-2 text-sm text-slate-600">
                 <span>Shipping</span>

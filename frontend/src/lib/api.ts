@@ -265,6 +265,7 @@ export type CreateBillRequest = {
   customer_phone: string | null;
   customer_address: string | null;
   shipping_charge: number;
+  discount_amount: number;
   invoice_columns?: InvoiceColumn[];
   appearance_settings: InvoiceAppearanceSettings;
   items: CreateBillItem[];
@@ -295,6 +296,7 @@ export type SavedBill = {
   customer_address: string | null;
   subtotal: string;
   shipping_charge: string;
+  discount_amount: string;
   total: string;
   created_at: string;
   invoice_columns: InvoiceColumn[];

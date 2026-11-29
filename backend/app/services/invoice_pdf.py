@@ -113,31 +113,28 @@ def _decimal(value: Any) -> Decimal:
 
 
 def _format_money(value: Any) -> str:
-    """Format money using Indian-style grouping and two decimals."""
+    """Format money using Indian-style grouping and trimmed decimals."""
     amount = _decimal(value).quantize(Decimal("0.01"))
-
     sign = "-" if amount < 0 else ""
     amount = abs(amount)
-
     integer_part, decimal_part = f"{amount:.2f}".split(".")
-
     if len(integer_part) > 3:
         last_three = integer_part[-3:]
         remaining = integer_part[:-3]
-
         groups: list[str] = []
-
         while len(remaining) > 2:
             groups.insert(0, remaining[-2:])
             remaining = remaining[:-2]
-
         if remaining:
             groups.insert(0, remaining)
-
         integer_part = ",".join(groups + [last_three])
-
-    return f"{sign}₹{integer_part}.{decimal_part}"
-
+    decimal_part = decimal_part.rstrip("0")
+    formatted_amount = (
+        f"{integer_part}.{decimal_part}"
+        if decimal_part
+        else integer_part
+    )
+    return f"{sign}{chr(0x20b9)}{formatted_amount}"
 
 def _format_date(value: Any) -> str:
     """Format the invoice creation date."""
@@ -358,6 +355,15 @@ def _get_item_column_value(
     key = column.get("key")
 
     if source == "core":
+        if key == "sr_no":
+            custom_values = (
+                getattr(item, "custom_values", None) or {}
+            )
+            value = custom_values.get("sr_no")
+            if value is None or str(value).strip() == "":
+                return ""
+            return _safe_text(value)
+
         if key == "item_name":
             return _clean_text(item.item_name) or "Item"
 
@@ -1326,23 +1332,44 @@ def build_invoice_pdf(
     # -----------------------------------------------------------------------
 
     subtotal = _format_money(bill.subtotal)
+    discount_amount = _decimal(
+        getattr(bill, "discount_amount", Decimal("0.00"))
+    ).quantize(Decimal("0.01"))
     shipping_charge = _format_money(bill.shipping_charge)
     total = _format_money(bill.total)
     amount_in_words = _amount_in_words(bill.total)
 
-    totals_table = Table(
+    totals_rows = [
         [
+            "",
+            _paragraph(
+                "Subtotal",
+                total_label_style,
+            ),
+            _paragraph(
+                subtotal,
+                subtotal_value_style,
+            ),
+        ],
+    ]
+
+    if discount_amount > 0:
+        totals_rows.append(
             [
                 "",
                 _paragraph(
-                    "Subtotal",
+                    "Discount",
                     total_label_style,
                 ),
                 _paragraph(
-                    subtotal,
+                    f"-{_format_money(discount_amount)}",
                     subtotal_value_style,
                 ),
-            ],
+            ]
+        )
+
+    totals_rows.extend(
+        [
             [
                 "",
                 _paragraph(
@@ -1365,7 +1392,11 @@ def build_invoice_pdf(
                     total_value_style,
                 ),
             ],
-        ],
+        ]
+    )
+
+    totals_table = Table(
+        totals_rows,
         colWidths=[
             content_width * 0.52,
             content_width * 0.24,
@@ -1381,14 +1412,12 @@ def build_invoice_pdf(
                 ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 5),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                ("TOPPADDING", (0, 0), (-1, 0), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
-                ("TOPPADDING", (0, 1), (-1, 1), 7),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
                 (
                     "LINEABOVE",
-                    (1, 1),
-                    (-1, 1),
+                    (1, -1),
+                    (-1, -1),
                     0.8,
                     colors.HexColor("#1F2937"),
                 ),

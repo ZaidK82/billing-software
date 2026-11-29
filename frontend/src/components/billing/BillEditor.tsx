@@ -114,6 +114,91 @@ const UNIT_OPTIONS = [
   "OTHER",
 ] as const;
 
+function normalizeUnitKey(value: string): string {
+  const normalized = value.trim().toLowerCase();
+
+  const aliases: Record<string, string> = {
+    pc: "PCS",
+    pcs: "PCS",
+    piece: "PCS",
+    pieces: "PCS",
+    unit: "PCS",
+    units: "PCS",
+
+    set: "SET",
+    sets: "SET",
+    box: "BOX",
+    boxes: "BOX",
+    dozen: "DOZEN",
+    dozens: "DOZEN",
+
+    kg: "KG",
+    kilogram: "KG",
+    kilograms: "KG",
+    g: "G",
+    gm: "G",
+    gram: "G",
+    grams: "G",
+
+    l: "LTR",
+    litre: "LTR",
+    litres: "LTR",
+    liter: "LTR",
+    liters: "LTR",
+    ml: "ML",
+    millilitre: "ML",
+    millilitres: "ML",
+
+    m: "MTR",
+    meter: "MTR",
+    meters: "MTR",
+    metre: "MTR",
+    metres: "MTR",
+    cm: "CM",
+    centimeter: "CM",
+    centimetre: "CM",
+  };
+
+  return aliases[normalized] ?? value.trim().toUpperCase();
+}
+
+function resolveParsedUnit(
+  parsedUnit: string | null,
+  product: Product | null,
+): string | null {
+  if (!parsedUnit) {
+    return product?.base_unit ?? null;
+  }
+
+  const normalized = normalizeUnitKey(parsedUnit);
+
+  if (product) {
+    const configuredUnits = [
+      product.base_unit,
+      ...product.selling_units.map((unit) => unit.name),
+    ];
+
+    const matchedUnit = configuredUnits.find(
+      (unit) =>
+        normalizeUnitKey(unit) === normalized,
+    );
+
+    return matchedUnit ?? null;
+  }
+
+  return UNIT_OPTIONS.find(
+    (unit) => unit === normalized,
+  ) ?? null;
+}
+
+function formatInvoiceNumber(value: number): string {
+  return new Intl.NumberFormat("en-IN", {
+    maximumFractionDigits: 2,
+    minimumFractionDigits: 0,
+    useGrouping: false,
+  }).format(value);
+}
+
 function createItem(): BillItem {
   return {
     id: crypto.randomUUID(),
@@ -174,6 +259,12 @@ function BillEditor({
   const [shippingCharge, setShippingCharge] = useState(
     initialBill
       ? Number(initialBill.shipping_charge ?? 0)
+      : 0,
+  );
+
+  const [discountAmount, setDiscountAmount] = useState(
+    initialBill
+      ? Number(initialBill.discount_amount ?? 0)
       : 0,
   );
 
@@ -287,7 +378,7 @@ function BillEditor({
     );
   }, [items]);
 
-  const total = subtotal + shippingCharge;
+  const total = subtotal + shippingCharge - discountAmount;
 
   function isDraftItemValid() {
     if (!draftItem.item_name.trim()) {
@@ -475,12 +566,13 @@ function BillEditor({
       customerPhone.trim().length > 0 ||
       customerAddress.trim().length > 0 ||
       items.length > 0 ||
-      shippingCharge > 0;
+      shippingCharge > 0 ||
+      discountAmount > 0;
 
     if (
       hasExistingData &&
       !window.confirm(
-        "Importing this text will replace the current item rows, update detected customer fields, and replace the shipping fee. Continue?",
+        "Importing this text will replace the current item rows, update detected customer fields, and replace the shipping fee and discount. Continue?",
       )
     ) {
       return;
@@ -508,6 +600,7 @@ function BillEditor({
 
     setSelectedCustomerId(matchedCustomerId || "");
     setShippingCharge(parsedInvoice.delivery_charge ?? 0);
+    setDiscountAmount(parsedInvoice.discount_amount ?? 0);
 
     setItems(
       parsedInvoice.items.map((item, index) => {
@@ -517,10 +610,21 @@ function BillEditor({
           ? products.find((product) => product.id === productId)
           : null;
 
-        const unitName =
-          item.unit_name ||
-          matchedProduct?.base_unit ||
-          null;
+        const unitName = resolveParsedUnit(
+          item.unit_name,
+          matchedProduct ?? null,
+        );
+
+        if (item.unit_name && !unitName) {
+          console.warn(
+            `Unit "${item.unit_name}" for "${item.item_name}" needs manual review.`,
+          );
+        }
+
+        const customValues =
+          item.sr_no === null
+            ? {}
+            : { sr_no: item.sr_no };
 
         return {
           id: crypto.randomUUID(),
@@ -530,8 +634,8 @@ function BillEditor({
           unit_price: item.unit_price,
           line_total: null,
           custom_values: unitName
-            ? syncInvoiceUnit({}, unitName)
-            : {},
+            ? syncInvoiceUnit(customValues, unitName)
+            : customValues,
           highlight_style: null,
           unit_name: unitName,
         };
@@ -921,6 +1025,19 @@ function removeItem(itemId: string) {
       return;
     }
 
+    if (
+      !Number.isFinite(discountAmount) ||
+      discountAmount < 0
+    ) {
+      setError("Discount must be a valid non-negative amount.");
+      return;
+    }
+
+    if (discountAmount > subtotal + shippingCharge) {
+      setError("Discount cannot exceed the invoice amount.");
+      return;
+    }
+
     for (const item of items) {
       if (!item.item_name.trim()) {
         setError(
@@ -996,6 +1113,7 @@ function removeItem(itemId: string) {
         customer_phone: customerPhone.trim() || null,
         customer_address: customerAddress.trim() || null,
         shipping_charge: shippingCharge,
+        discount_amount: discountAmount,
         invoice_columns: invoiceColumns,
         appearance_settings: DEFAULT_INVOICE_APPEARANCE,
         items: items.map((item, index) => ({
@@ -1145,6 +1263,63 @@ function removeItem(itemId: string) {
                   </p>
                 </div>
 
+                <div className="ui-panel p-3">
+                  <h3 className="font-semibold text-slate-900">
+                    Detected Invoice Amounts
+                  </h3>
+
+                  <div className="mt-2 space-y-1 text-sm text-slate-700">
+                    <div className="flex justify-between">
+                      <span>Calculated Subtotal</span>
+                      <span>
+                        ₹{formatInvoiceNumber(
+                          parsedInvoice.items.reduce(
+                            (sum, item) => sum + item.quantity * item.unit_price,
+                            0,
+                          ),
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="flex justify-between">
+                      <span>Shipping</span>
+                      <span>
+                        ₹{formatInvoiceNumber(parsedInvoice.delivery_charge ?? 0)}
+                      </span>
+                    </div>
+
+                    <div className="flex justify-between">
+                      <span>Discount</span>
+                      <span>
+                        ₹{formatInvoiceNumber(parsedInvoice.discount_amount ?? 0)}
+                      </span>
+                    </div>
+
+                    <div className="flex justify-between border-t border-slate-200 pt-2 font-semibold">
+                      <span>Calculated Total</span>
+                      <span>
+                        ₹{formatInvoiceNumber(
+                          parsedInvoice.items.reduce(
+                            (sum, item) => sum + item.quantity * item.unit_price,
+                            0,
+                          ) +
+                          (parsedInvoice.delivery_charge ?? 0) -
+                          (parsedInvoice.discount_amount ?? 0),
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="flex justify-between">
+                      <span>Stated Invoice Total</span>
+                      <span>
+                        {parsedInvoice.stated_invoice_total === null
+                          ? "Not detected"
+                          : `₹${formatInvoiceNumber(parsedInvoice.stated_invoice_total)}`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
                 {customerMatch && (
                 <div className="ui-card p-3">
                   <h3 className="font-semibold text-slate-900">
@@ -1207,6 +1382,7 @@ function removeItem(itemId: string) {
                       <table className="w-full min-w-[520px] text-left text-sm">
                         <thead className="bg-slate-50 text-slate-600">
                           <tr>
+                            <th className="p-3">Sr. No.</th>
                             <th className="p-3">Item</th>
                             <th className="p-3">Qty</th>
                             <th className="p-3">Unit</th>
@@ -1222,10 +1398,37 @@ function removeItem(itemId: string) {
                               key={`${item.item_name}-${index}`}
                               className="border-t border-slate-200"
                             >
+                            <td className="p-3">
+                              {item.sr_no ?? "—"}
+                            </td>
                             <td className="p-3">{item.item_name}</td>
                             <td className="p-3">{item.quantity}</td>
                             <td className="p-3">
-                              {item.unit_name || "Not specified"}
+                              {(() => {
+                                const productId = selectedProductMatches[index] || null;
+                                const matchedProduct = productId
+                                  ? products.find((product) => product.id === productId) ?? null
+                                  : null;
+
+                                const resolvedUnit = resolveParsedUnit(
+                                  item.unit_name,
+                                  matchedProduct,
+                                );
+
+                                return (
+                                  <>
+                                    <span>
+                                      {resolvedUnit ?? item.unit_name ?? "Not specified"}
+                                    </span>
+
+                                    {item.unit_name && !resolvedUnit && (
+                                      <p className="mt-1 text-xs text-amber-700">
+                                        Unit needs manual review
+                                      </p>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </td>
                             <td className="p-3">
                               ₹{item.unit_price.toFixed(2)}
@@ -1246,9 +1449,12 @@ function removeItem(itemId: string) {
                                 )}
 
                                 {productMatches[index]?.status === "not_found" && (
-                                  <span className="text-sm text-amber-700">
-                                    No match
-                                  </span>
+                                  <div className="text-sm text-amber-700">
+                                    <p>No catalogue match</p>
+                                    <p className="text-xs">
+                                      Will import as a free-text item.
+                                    </p>
+                                  </div>
                                 )}
 
                                 {productMatches[index]?.status === "ambiguous" && (
@@ -1715,6 +1921,27 @@ function removeItem(itemId: string) {
                         )}
 
                     {column.source === "core" &&
+                      column.key === "sr_no" && (
+                        <input
+                          id={`draft-item-${column.key}`}
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={String(
+                            draftItem.custom_values.sr_no ?? "",
+                          )}
+                          onChange={(event) =>
+                            updateCustomValue(
+                              "sr_no",
+                              event.target.value,
+                            )
+                          }
+                          className="form-control"
+                          placeholder="Enter serial number"
+                        />
+                      )}
+
+                    {column.source === "core" &&
                       column.key === "unit_price" &&
                       (priceEntryMode === "rate" ? (
                         <input
@@ -2011,13 +2238,19 @@ function removeItem(itemId: string) {
                                     "unit_price"
                                 ) {
                                     value =
-                                    `₹${item.unit_price.toFixed(2)}`;
+                                    `₹${formatInvoiceNumber(item.unit_price)}`;
                                 } else if (
                                     column.key ===
                                     "line_total"
                                 ) {
                                     value =
-                                    `₹${lineTotal.toFixed(2)}`;
+                                    `₹${formatInvoiceNumber(lineTotal)}`;
+                                } else if (
+                                    column.key === "sr_no"
+                                ) {
+                                    value = String(
+                                      item.custom_values?.sr_no ?? "",
+                                    );
                                 }
                                 } else {
                                 const customValue =
@@ -2064,7 +2297,7 @@ function removeItem(itemId: string) {
                 <div className="flex justify-between gap-4 text-sm text-slate-600">
                   <span>Subtotal</span>
                   <span className="font-medium">
-                    ₹{subtotal.toFixed(2)}
+                    ₹{formatInvoiceNumber(subtotal)}
                   </span>
                 </div>
 
@@ -2097,9 +2330,41 @@ function removeItem(itemId: string) {
                   </div>
                 </div>
 
+                <div>
+                  <label
+                    htmlFor="discount-amount"
+                    className="form-label"
+                  >
+                    Discount
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-medium text-slate-600">
+                      ₹
+                    </span>
+                    <input
+                      id="discount-amount"
+                      type="number"
+                      min="0"
+                      max={subtotal + shippingCharge}
+                      step="0.01"
+                      value={discountAmount || ""}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setDiscountAmount(
+                          value === "" ? 0 : Number(value),
+                        );
+                      }}
+                      disabled={saving}
+                      className="form-control"
+                      placeholder="Enter discount"
+                    />
+                  </div>
+                </div>
+
                 <div className="flex justify-between gap-4 border-t border-slate-300 pt-5 text-lg font-bold text-slate-900 sm:text-xl">
                   <span>Grand Total</span>
-                  <span>₹{total.toFixed(2)}</span>
+                  <span>₹{formatInvoiceNumber(total)}</span>
                 </div>
               </div>
             </section>
