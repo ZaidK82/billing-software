@@ -136,6 +136,17 @@ def _format_money(value: Any) -> str:
     )
     return f"{sign}{chr(0x20b9)}{formatted_amount}"
 
+
+def _format_invoice_number(value: Any) -> str:
+    """Format quantities and serial numbers without insignificant zeros."""
+    try:
+        number = Decimal(str(value))
+        if not number.is_finite():
+            return _safe_text(value)
+        return format(number.normalize(), "f")
+    except (InvalidOperation, ValueError, TypeError):
+        return _safe_text(value)
+
 def _format_date(value: Any) -> str:
     """Format the invoice creation date."""
     if value is None:
@@ -362,13 +373,13 @@ def _get_item_column_value(
             value = custom_values.get("sr_no")
             if value is None or str(value).strip() == "":
                 return ""
-            return _safe_text(value)
+            return _format_invoice_number(value)
 
         if key == "item_name":
             return _clean_text(item.item_name) or "Item"
 
         if key == "quantity":
-            return _safe_text(
+            return _format_invoice_number(
                 item.quantity
                 if item.quantity is not None
                 else 0
@@ -398,10 +409,7 @@ def _get_item_column_value(
     column_type = column.get("type")
 
     if column_type == "number":
-        try:
-            return f"{Decimal(str(value)):.2f}"
-        except (InvalidOperation, ValueError, TypeError):
-            return _safe_text(value)
+        return _format_invoice_number(value)
 
     return _clean_text(value)
 
@@ -650,6 +658,12 @@ def build_invoice_pdf(
         alignment=TA_RIGHT,
     )
 
+    table_header_center_style = ParagraphStyle(
+        "InvoiceTableHeaderCenter",
+        parent=table_header_style,
+        alignment=TA_CENTER,
+    )
+
     item_style = ParagraphStyle(
         "InvoiceItem",
         parent=styles["Normal"],
@@ -664,6 +678,12 @@ def build_invoice_pdf(
         "InvoiceItemRight",
         parent=item_style,
         alignment=TA_RIGHT,
+    )
+
+    item_center_style = ParagraphStyle(
+        "InvoiceItemCenter",
+        parent=item_style,
+        alignment=TA_CENTER,
     )
 
     total_label_style = ParagraphStyle(
@@ -994,7 +1014,7 @@ def build_invoice_pdf(
 
     invoice_number = _clean_text(bill.invoice_number)
 
-    invoice_info_width = content_width * 0.28
+    invoice_info_width = content_width * 0.32
 
     invoice_info_table = Table(
         [
@@ -1046,8 +1066,8 @@ def build_invoice_pdf(
             ]
         ],
         colWidths=[
-            content_width * 0.72,
-            content_width * 0.28,
+            content_width * 0.68,
+            content_width * 0.32,
         ],
         hAlign="LEFT",
     )
@@ -1118,15 +1138,18 @@ def build_invoice_pdf(
         )
 
         is_numeric = (
-            column.get("type") == "number"
-            or (
-                column.get("source") == "core"
-                and column.get("key")
-                in {
-                    "quantity",
-                    "unit_price",
-                    "line_total",
-                }
+            column.get("key") != "sr_no"
+            and (
+                column.get("type") == "number"
+                or (
+                    column.get("source") == "core"
+                    and column.get("key")
+                    in {
+                        "quantity",
+                        "unit_price",
+                        "line_total",
+                    }
+                )
             )
         )
 
@@ -1134,7 +1157,9 @@ def build_invoice_pdf(
             _paragraph(
                 label.upper(),
                 (
-                    table_header_right_style
+                    table_header_center_style
+                    if column.get("key") == "sr_no"
+                    else table_header_right_style
                     if is_numeric
                     else table_header_style
                 ),
@@ -1153,15 +1178,18 @@ def build_invoice_pdf(
             )
 
             is_numeric = (
-                column.get("type") == "number"
-                or (
-                    column.get("source") == "core"
-                    and column.get("key")
-                    in {
-                        "quantity",
-                        "unit_price",
-                        "line_total",
-                    }
+                column.get("key") != "sr_no"
+                and (
+                    column.get("type") == "number"
+                    or (
+                        column.get("source") == "core"
+                        and column.get("key")
+                        in {
+                            "quantity",
+                            "unit_price",
+                            "line_total",
+                        }
+                    )
                 )
             )
 
@@ -1169,7 +1197,9 @@ def build_invoice_pdf(
                 _paragraph(
                     value,
                     (
-                        item_right_style
+                        item_center_style
+                        if column.get("key") == "sr_no"
+                        else item_right_style
                         if is_numeric
                         else item_style
                     ),

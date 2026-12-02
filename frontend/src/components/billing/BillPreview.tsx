@@ -101,6 +101,20 @@ function BillPreview({
     })}`;
   }
 
+  function formatInvoiceNumber(value: string | number): string {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+      return String(value);
+    }
+
+    return new Intl.NumberFormat("en-IN", {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 10,
+      useGrouping: false,
+    }).format(number);
+  }
+
   function formatInvoiceDate(value: string): string {
     const date = new Date(value);
 
@@ -170,13 +184,17 @@ function BillPreview({
     if (column.source === "core") {
       switch (column.key) {
         case "sr_no":
-          return String(item.custom_values?.sr_no ?? "");
+          return item.custom_values?.sr_no == null
+            ? ""
+            : formatInvoiceNumber(
+                String(item.custom_values.sr_no),
+              );
 
         case "item_name":
           return item.item_name;
 
         case "quantity":
-          return String(item.quantity);
+          return formatInvoiceNumber(item.quantity);
 
         case "unit_price":
           return formatMoney(item.unit_price);
@@ -986,16 +1004,17 @@ function BillPreview({
                     <th
                       key={column.key}
                       className={`px-3 py-3 first:pl-5 last:pr-5 sm:first:pl-6 sm:last:pr-6 ${
-                        column.type === "number" ||
-                        column.source === "core" &&
-                        (
-                          column.key ===
-                            "quantity" ||
-                          column.key ===
-                            "unit_price" ||
-                          column.key ===
-                            "line_total"
-                        )
+                        column.key === "sr_no"
+                          ? "text-center"
+                          : column.type === "number" ||
+                            (
+                              column.source === "core" &&
+                              (
+                                column.key === "quantity" ||
+                                column.key === "unit_price" ||
+                                column.key === "line_total"
+                              )
+                            )
                           ? "text-right"
                           : ""
                       }`}
@@ -1045,9 +1064,11 @@ function BillPreview({
                           <td
                             key={column.key}
                             className={`max-w-[240px] break-words px-3 py-3 text-slate-600 first:pl-5 last:pr-5 sm:first:pl-6 sm:last:pr-6 ${
-                              isNumeric
-                                ? "text-right"
-                                : ""
+                              column.key === "sr_no"
+                                ? "text-center"
+                                : isNumeric
+                                  ? "text-right"
+                                  : ""
                             } ${
                               column.key ===
                               "item_name"
