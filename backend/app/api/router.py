@@ -740,6 +740,27 @@ STANDARD_UNIT_CATEGORIES = {
     "UNIT": "count",
 }
 
+STANDARD_UNIT_FACTORS = {
+    # Weight: factors expressed in grams
+    "MG": Decimal("0.001"),
+    "G": Decimal("1"),
+    "KG": Decimal("1000"),
+    "TONNE": Decimal("1000000"),
+    # Volume: factors expressed in millilitres
+    "ML": Decimal("1"),
+    "LTR": Decimal("1000"),
+    "KL": Decimal("1000000"),
+    # Length: factors expressed in millimetres
+    "MM": Decimal("1"),
+    "CM": Decimal("10"),
+    "MTR": Decimal("1000"),
+    "KM": Decimal("1000000"),
+    # Area: factors expressed in square metres
+    "SQ M": Decimal("1"),
+    "SQ FT": Decimal("0.09290304"),
+    "SQ YD": Decimal("0.83612736"),
+}
+
 
 def validate_unit_compatibility(
     base_unit: str,
@@ -878,6 +899,48 @@ def resolve_product_unit(
         ),
     )
 
+
+def resolve_invoice_product_unit(
+    product: Product,
+    requested_unit: str | None,
+) -> tuple[str, Decimal]:
+    """Resolve configured units first, then compatible standard units."""
+    try:
+        return resolve_product_unit(product, requested_unit)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_400_BAD_REQUEST:
+            raise
+
+    base_unit = normalize_unit_name(product.base_unit or "unit")
+    unit_name = (
+        normalize_unit_name(requested_unit)
+        if requested_unit is not None
+        else base_unit
+    )
+    base_key = base_unit.strip().upper()
+    requested_key = unit_name.strip().upper()
+    base_category = STANDARD_UNIT_CATEGORIES.get(base_key)
+
+    if (
+        base_category is not None
+        and base_category == STANDARD_UNIT_CATEGORIES.get(requested_key)
+        and base_key in STANDARD_UNIT_FACTORS
+        and requested_key in STANDARD_UNIT_FACTORS
+    ):
+        factor = (
+            STANDARD_UNIT_FACTORS[requested_key]
+            / STANDARD_UNIT_FACTORS[base_key]
+        )
+        return unit_name, factor
+
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=(
+            f"Unit '{unit_name}' is not configured for product "
+            f"'{product.name}' and is not a compatible standard unit."
+        ),
+    )
+
 def to_base_stock_quantity(
     entered_quantity: Decimal,
     conversion_factor: Decimal,
@@ -921,7 +984,7 @@ def resolve_invoice_item_unit(
             detail="Selected product was not found.",
         )
 
-    unit_name, factor = resolve_product_unit(
+    unit_name, factor = resolve_invoice_product_unit(
         product,
         item.unit_name,
     )

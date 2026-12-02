@@ -162,6 +162,47 @@ function normalizeUnitKey(value: string): string {
   return aliases[normalized] ?? value.trim().toUpperCase();
 }
 
+const STANDARD_UNIT_CATEGORIES: Record<string, string> = {
+  MG: "weight",
+  G: "weight",
+  KG: "weight",
+  TONNE: "weight",
+
+  ML: "volume",
+  LTR: "volume",
+  KL: "volume",
+
+  MM: "length",
+  CM: "length",
+  MTR: "length",
+  KM: "length",
+
+  "SQ FT": "area",
+  "SQ M": "area",
+  "SQ YD": "area",
+};
+
+function isCompatibleStandardUnit(
+  baseUnit: string,
+  requestedUnit: string,
+): boolean {
+  const baseCategory =
+    STANDARD_UNIT_CATEGORIES[
+      normalizeUnitKey(baseUnit)
+    ];
+
+  const requestedCategory =
+    STANDARD_UNIT_CATEGORIES[
+      normalizeUnitKey(requestedUnit)
+    ];
+
+  return Boolean(
+    baseCategory &&
+    requestedCategory &&
+    baseCategory === requestedCategory,
+  );
+}
+
 function resolveParsedUnit(
   parsedUnit: string | null,
   product: Product | null,
@@ -183,7 +224,16 @@ function resolveParsedUnit(
         normalizeUnitKey(unit) === normalized,
     );
 
-    return matchedUnit ?? null;
+    if (matchedUnit) {
+      return matchedUnit;
+    }
+
+    return isCompatibleStandardUnit(
+      product.base_unit,
+      normalized,
+    )
+      ? normalized
+      : null;
   }
 
   return UNIT_OPTIONS.find(
@@ -748,22 +798,31 @@ function handleSellingUnitChange(unitName: string) {
   }
 
   const selectedUnit = product.selling_units.find(
-    (unit) => unit.name === unitName,
+    (unit) =>
+      unit.name.toLowerCase() === unitName.toLowerCase(),
   );
 
-  if (!selectedUnit && unitName !== product.base_unit) {
+  const isBaseUnit =
+    unitName.toLowerCase() === product.base_unit.toLowerCase();
+
+  if (
+    !selectedUnit &&
+    !isBaseUnit &&
+    !isCompatibleStandardUnit(product.base_unit, unitName)
+  ) {
     return;
   }
 
-  const factor = selectedUnit
-    ? Number(selectedUnit.factor)
-    : 1;
-
+  // Only use a configured selling-unit price when one exists.
+  // Compatible unconfigured units retain the current invoice rate.
   const suggestedPrice =
     selectedUnit?.price !== undefined &&
     selectedUnit.price !== null
       ? Number(selectedUnit.price)
-      : Number(product.default_unit_price) * factor;
+      : selectedUnit || isBaseUnit
+        ? Number(product.default_unit_price) *
+          (selectedUnit ? Number(selectedUnit.factor) : 1)
+        : draftItem.unit_price;
 
   setDraftItem((currentItem) => {
     const nextLineTotal =
@@ -1856,14 +1915,49 @@ function removeItem(itemId: string) {
                         return null;
                       }
 
-                      const sellingUnits = [
+                      const configuredUnits = [
                         {
                           name: selectedProduct.base_unit,
-                          factor: 1,
+                          factor: 1 as number | null,
                         },
-                        ...selectedProduct.selling_units.filter(
-                          (unit) => unit.name !== selectedProduct.base_unit,
-                        ),
+                        ...selectedProduct.selling_units
+                          .filter(
+                            (unit) =>
+                              unit.name !== selectedProduct.base_unit,
+                          )
+                          .map((unit) => ({
+                            name: unit.name,
+                            factor: Number(unit.factor) as number | null,
+                          })),
+                      ];
+
+                      const baseCategory =
+                        STANDARD_UNIT_CATEGORIES[
+                          normalizeUnitKey(selectedProduct.base_unit)
+                        ];
+
+                      const compatibleUnits = Object.keys(
+                        STANDARD_UNIT_CATEGORIES,
+                      )
+                        .filter(
+                          (unit) =>
+                            STANDARD_UNIT_CATEGORIES[unit] === baseCategory,
+                        )
+                        .filter(
+                          (unit) =>
+                            !configuredUnits.some(
+                              (configured) =>
+                                normalizeUnitKey(configured.name) === unit,
+                            ),
+                        )
+                        .map((unit) => ({
+                          name: unit,
+                          factor: null as number | null,
+                        }));
+
+                      const sellingUnits = [
+                        ...configuredUnits,
+                        ...compatibleUnits,
                       ];
 
                       return (
@@ -1886,22 +1980,30 @@ function removeItem(itemId: string) {
                           >
                             {sellingUnits.map((unit) => (
                               <option key={unit.name} value={unit.name}>
-                                {unit.name} (×{Number(unit.factor)})
+                                {unit.name}
+                                {unit.factor !== null
+                                  ? ` (×${unit.factor})`
+                                  : " (compatible unit)"}
                               </option>
                             ))}
                           </select>
 
                           <p className="mt-1 text-xs text-slate-500">
-                            One {draftItem.unit_name ?? selectedProduct.base_unit} =
-                            {" "}
-                            {Number(
-                              sellingUnits.find(
-                                (unit) =>
-                                  unit.name ===
-                                  (draftItem.unit_name ?? selectedProduct.base_unit),
-                              )?.factor ?? 1,
-                            )}{" "}
-                            {selectedProduct.base_unit}
+                            {sellingUnits.find(
+                              (unit) =>
+                                unit.name ===
+                                (draftItem.unit_name ?? selectedProduct.base_unit),
+                            )?.factor !== null
+                              ? `Configured conversion: 1 ${
+                                  draftItem.unit_name ?? selectedProduct.base_unit
+                                } = ${
+                                  sellingUnits.find(
+                                    (unit) =>
+                                      unit.name ===
+                                      (draftItem.unit_name ?? selectedProduct.base_unit),
+                                  )?.factor
+                                } ${selectedProduct.base_unit}`
+                              : "Compatible unit. Inventory conversion is calculated automatically."}
                           </p>
                         </div>
                       );
