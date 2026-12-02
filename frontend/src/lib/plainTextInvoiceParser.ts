@@ -25,7 +25,7 @@ const MONEY_PATTERN =
   /(?:₹\s*|Rs\.?\s*|INR\s*)(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*(?:\/\s*-|rs\.?|rupees?\b)/gi;
 
 const UNIT_TOKEN_PATTERN =
-  "(?:pccs?|pcs?|pieces?|units?|sets?|boxes?|bottles?|bags?|dozens?|kgs?|kilograms?|gms?|grams?|grammes?|ml|millilitres?|milliliters?|lts?|ltrs?|litres?|liters?|meters?|metres?|cms?|centimeters?|centimetres?|packs?)";
+  "(?:pccs?|pcs?|pieces?|units?|sets?|boxes?|bottles?|bags?|dozens?|kgs?|kilograms?|gms?|grams?|grammes?|g|ml|millilitres?|milliliters?|lts?|ltrs?|litres?|liters?|meters?|metres?|cms?|centimeters?|centimetres?|packs?)";
 
 const QUANTITY_PATTERN = new RegExp(
   `\\b(\\d+(?:\\.\\d+)?)\\s*(${UNIT_TOKEN_PATTERN})\\b`,
