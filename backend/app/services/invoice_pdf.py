@@ -534,17 +534,36 @@ def build_invoice_pdf(
         terms_gap = 4 * mm
         signature_gap = 3 * mm
 
+    # Reduce table typography for dense invoices while
+    # respecting the user's selected appearance size.
+    if density == "dense":
+        effective_table_text_size = min(table_text_size, 7.2)
+    elif density == "compact":
+        effective_table_text_size = min(table_text_size, 8)
+    else:
+        effective_table_text_size = table_text_size
+
     # -----------------------------------------------------------------------
     # Document
     # -----------------------------------------------------------------------
 
+    if density == "dense":
+        page_side_margin = 10 * mm
+        page_vertical_margin = 9 * mm
+    elif density == "compact":
+        page_side_margin = 12 * mm
+        page_vertical_margin = 11 * mm
+    else:
+        page_side_margin = 16 * mm
+        page_vertical_margin = 15 * mm
+
     document = SimpleDocTemplate(
         buffer,
         pagesize=A4,
-        rightMargin=16 * mm,
-        leftMargin=16 * mm,
-        topMargin=15 * mm,
-        bottomMargin=15 * mm,
+        rightMargin=page_side_margin,
+        leftMargin=page_side_margin,
+        topMargin=page_vertical_margin,
+        bottomMargin=page_vertical_margin,
         title=f"Invoice {_clean_text(bill.invoice_number)}",
         author=_clean_text(business.name),
         subject="Invoice",
@@ -646,8 +665,8 @@ def build_invoice_pdf(
         "InvoiceTableHeader",
         parent=styles["Normal"],
         fontName=BOLD_FONT_NAME,
-        fontSize=table_text_size,
-        leading=table_text_size * 1.25,
+        fontSize=effective_table_text_size,
+        leading=effective_table_text_size * 1.15,
         textColor=colors.white,
         alignment=TA_LEFT,
     )
@@ -668,8 +687,8 @@ def build_invoice_pdf(
         "InvoiceItem",
         parent=styles["Normal"],
         fontName=REGULAR_FONT_NAME,
-        fontSize=table_text_size,
-        leading=table_text_size * 1.35,
+        fontSize=effective_table_text_size,
+        leading=effective_table_text_size * 1.2,
         textColor=colors.HexColor("#111827"),
         alignment=TA_LEFT,
     )
@@ -1222,9 +1241,9 @@ def build_invoice_pdf(
 
     column_count = len(invoice_columns)
 
-    numeric_columns = sum(
-        1
-        for column in invoice_columns
+    numeric_columns = [
+        index
+        for index, column in enumerate(invoice_columns)
         if (
             column.get("type") == "number"
             or (
@@ -1237,54 +1256,72 @@ def build_invoice_pdf(
                 }
             )
         )
-    )
+    ]
 
-    text_columns = max(
-        column_count - numeric_columns,
-        0,
-    )
+    column_widths = [0.0] * column_count
 
-    if text_columns and numeric_columns:
+    if column_count:
         numeric_width = min(
-            28 * mm,
-            content_width * 0.20,
+            22 * mm,
+            content_width * 0.16,
         )
+        fixed_indices: list[int] = []
 
-        remaining_width = (
-            content_width
-            - numeric_width * numeric_columns
-        )
+        for index, column in enumerate(invoice_columns):
+            key = column.get("key")
 
-        text_width = (
-            remaining_width / text_columns
-        )
+            if key == "sr_no":
+                column_widths[index] = min(12 * mm, content_width * 0.08)
+                fixed_indices.append(index)
+            elif key == "unit":
+                column_widths[index] = min(16 * mm, content_width * 0.10)
+                fixed_indices.append(index)
+            elif index in numeric_columns:
+                column_widths[index] = numeric_width
+                fixed_indices.append(index)
 
-        column_widths = []
-
-        for column in invoice_columns:
-            is_numeric = (
-                column.get("type") == "number"
-                or (
-                    column.get("source") == "core"
-                    and column.get("key")
-                    in {
-                        "quantity",
-                        "unit_price",
-                        "line_total",
-                    }
-                )
-            )
-
-            column_widths.append(
-                numeric_width
-                if is_numeric
-                else text_width
-            )
-    else:
-        column_widths = [
-            content_width / column_count
-            for _ in invoice_columns
+        text_indices = [
+            index
+            for index in range(column_count)
+            if index not in fixed_indices
         ]
+
+        fixed_total = sum(column_widths)
+
+        if text_indices:
+            # Preserve at least 35% for descriptions and other text columns,
+            # even when a custom invoice has many numeric fields.
+            fixed_limit = content_width * 0.65
+            if fixed_total > fixed_limit:
+                scale = fixed_limit / fixed_total
+                for index in fixed_indices:
+                    column_widths[index] *= scale
+                fixed_total = fixed_limit
+
+            remaining_width = max(content_width - fixed_total, 0)
+            text_weights = [
+                3.0 if invoice_columns[index].get("key") == "item_name" else 1.0
+                for index in text_indices
+            ]
+            total_weight = sum(text_weights)
+
+            for index, weight in zip(text_indices, text_weights):
+                column_widths[index] = (
+                    remaining_width * weight / total_weight
+                )
+        elif fixed_total:
+            # With only numeric columns, use the available width while
+            # retaining narrower serial and unit columns.
+            extra_width = max(content_width - fixed_total, 0)
+            expandable_indices = [
+                index for index in fixed_indices
+                if invoice_columns[index].get("key") not in {"sr_no", "unit"}
+            ]
+            if not expandable_indices:
+                expandable_indices = fixed_indices
+            share = extra_width / len(expandable_indices)
+            for index in expandable_indices:
+                column_widths[index] += share
 
     items_table = Table(
         item_rows,
@@ -1300,8 +1337,18 @@ def build_invoice_pdf(
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
 
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                (
+                    "LEFTPADDING",
+                    (0, 0),
+                    (-1, -1),
+                    3 if density == "dense" else 4 if density == "compact" else 6,
+                ),
+                (
+                    "RIGHTPADDING",
+                    (0, 0),
+                    (-1, -1),
+                    3 if density == "dense" else 4 if density == "compact" else 6,
+                ),
 
                 (
                     "TOPPADDING",
